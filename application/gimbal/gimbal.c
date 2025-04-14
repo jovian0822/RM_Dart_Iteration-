@@ -26,22 +26,25 @@ void GimbalInit()
         },
         .controller_param_init_config = {
             .angle_PID = {
-                .Kp = 8, // 8
-                .Ki = 0,
+                .Kp = 8,
+                .Ki = 1,
                 .Kd = 0,
-                .DeadBand = 0.1,
-                .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
-                .IntegralLimit = 100,
-
-                .MaxOut = 500,
+                .DeadBand = 0.5,
+                .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement| PID_OutputFilter,
+                .IntegralLimit = 10000,
+                .MaxOut = 30000,
+                .Output_LPF_RC = 0.5,
             },
             .speed_PID = {
-                .Kp = 15,  // 50
-                .Ki = 0.1, // 200
+                .Kp = 500,
+                .Ki = 1,
                 .Kd = 0,
-                .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement,
-                .IntegralLimit = 3000,
-                .MaxOut = 20000,
+                .Improve = PID_Trapezoid_Intergral | PID_Integral_Limit | PID_Derivative_On_Measurement| PID_OutputFilter,
+                .IntegralLimit = 1000,
+                .MaxOut = 30000,
+                // .CoefA = 0.7,
+                // .CoefB = 0.5,
+                .Output_LPF_RC = 0.5,
             },
             .other_angle_feedback_ptr = &gimbal_IMU_data->YawTotalAngle,
             .other_speed_feedback_ptr = &gimbal_IMU_data->Gyro[2],

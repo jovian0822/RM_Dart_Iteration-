@@ -27,9 +27,6 @@ static Publisher_t *chassis_cmd_pub;   // 底盘控制消息发布者
 static Subscriber_t *chassis_feed_sub; // 底盘反馈信息订阅者
 #endif                                 // ONE_BOARD
 
-// static Chassis_Ctrl_Cmd_s chassis_cmd_send;      // 发送给底盘应用的信息,包括控制信息和UI绘制相关
-// static Chassis_Upload_Data_s chassis_fetch_data; // 从底盘应用接收的反馈信息信息,底盘功率枪口热量与底盘运动状态等
-
 static RC_ctrl_t *rc_data;              // 遥控器数据,初始化时返回
 static Vision_Recv_s *vision_recv_data; // 视觉接收数据指针,初始化时返回
 static Vision_Send_s vision_send_data;  // 视觉发送数据
@@ -50,8 +47,14 @@ void RobotCMDInit()
 {
     rc_data = RemoteControlInit(&huart3);   // 修改为对应串口,注意如果是自研板dbus协议串口需选用添加了反相器的那个
     vision_recv_data = VisionInit(&huart1); // 视觉通信串口
-    // HAL_TIM_Base_Start(&htim11);
+
     HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_2);
+    HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1);
+    HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_3);
+    HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_4);
+    HAL_TIM_PWM_Start(&htim8, TIM_CHANNEL_1);
+    HAL_TIM_PWM_Start(&htim8, TIM_CHANNEL_2);
+    HAL_TIM_PWM_Start(&htim8, TIM_CHANNEL_3);
 
     gimbal_cmd_pub = PubRegister("gimbal_cmd", sizeof(Gimbal_Ctrl_Cmd_s));
     gimbal_feed_sub = SubRegister("gimbal_feed", sizeof(Gimbal_Upload_Data_s));
@@ -79,54 +82,49 @@ void RobotCMDInit()
     shoot_cmd_send.reset_state = no_reset;
     shoot_cmd_send.Launch_mode = Launch_OFF;
 
-    robot_state = ROBOT_READY; // 启动时机器人进入工作模式
+    robot_state = ROBOT_READY;
 }
 
-/**
- * @brief 根据gimbal app传回的当前电机角度计算和零位的误差
- *        单圈绝对角度的范围是0~360,说明文档中有图示
- *
- */
-static void CalcOffsetAngle()
-{
-//     static float angle;
-//     angle = gimbal_fetch_data.yaw_motor_single_round_angle; 
-// #if YAW_ECD_GREATER_THAN_4096                               
-//     if (angle > YAW_ALIGN_ANGLE && angle <= 180.0f + YAW_ALIGN_ANGLE)
-//         chassis_cmd_send.offset_angle = angle - YAW_ALIGN_ANGLE;
-//     else if (angle > 180.0f + YAW_ALIGN_ANGLE)
-//         chassis_cmd_send.offset_angle = angle - YAW_ALIGN_ANGLE - 360.0f;
-//     else
-//         chassis_cmd_send.offset_angle = angle - YAW_ALIGN_ANGLE;
-// #else // 小于180度
-//     if (angle > YAW_ALIGN_ANGLE)
-//         chassis_cmd_send.offset_angle = angle - YAW_ALIGN_ANGLE;
-//     else if (angle <= YAW_ALIGN_ANGLE && angle >= YAW_ALIGN_ANGLE - 180.0f)
-//         chassis_cmd_send.offset_angle = angle - YAW_ALIGN_ANGLE;
-//     else
-//         chassis_cmd_send.offset_angle = angle - YAW_ALIGN_ANGLE + 360.0f;
-// #endif
+static void vision_task(){
+    if(vision_recv_data->pitch == 1)
+    {   
+        gimbal_cmd_send.yaw -= 3*vision_recv_data->yaw;
+    }
 }
 
 static void RemoteControlSet()
 {
-    
-    if (switch_is_down(rc_data[TEMP].rc.switch_right)) 
-    {
-        shoot_cmd_send.reset_state = reset;
-    }
-    else if (switch_is_mid(rc_data[TEMP].rc.switch_right)) 
+    if (switch_is_mid(rc_data[TEMP].rc.switch_right)) 
     {
         shoot_cmd_send.reset_state = no_reset;
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_4,1500);
+        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_3,1500);
     }
+
+    else if (switch_is_down(rc_data[TEMP].rc.switch_right)) 
+    {
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_4,1000);
+    }
+
+    else if (switch_is_up(rc_data[TEMP].rc.switch_right)) 
+    {
+        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_3,1000);
+    }    
+
     if (switch_is_mid(rc_data[TEMP].rc.switch_left)) 
     {
-        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,700);
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,2400);
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_3,2400);
+        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,600);
+        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_2,600);
     }
     
     if (switch_is_down(rc_data[TEMP].rc.switch_left)/* || vision_recv_data->target_state == NO_TARGET*/)
     {
-        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,1500);
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,930);
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_3,930);
+        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,2100);
+        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_2,2100);
     }
 
     if (rc_data[TEMP].rc.dial < -100)
@@ -137,7 +135,16 @@ static void RemoteControlSet()
     if (rc_data[TEMP].rc.dial < -500){
 
     }
+
+    if(rc_data[TEMP].rc.rocker_l1>500)
+    {
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,700);
+    }
     
+    if(rc_data[TEMP].rc.rocker_l1<-500)
+    {
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,1500);
+    }
     if(rc_data[TEMP].rc.rocker_l_>500)
     {
         gimbal_cmd_send.yaw +=1;
@@ -176,6 +183,7 @@ static void RemoteControlSet()
         shoot_cmd_send.speed_adjust = speed_adjust_on;
         shoot_cmd_send.dart_speed = Outpost;
     }
+
     if(rc_data[TEMP].rc.rocker_r_ < 500 && rc_data[TEMP].rc.rocker_r_ > -500)
     {
         shoot_cmd_send.speed_adjust = speed_adjust_off;
@@ -194,7 +202,7 @@ static void EmergencyHandler()
         shoot_cmd_send.load_mode = LOAD_STOP;
         LOGERROR("[CMD] emergency stop!");
     }
-    if (switch_is_up(rc_data[TEMP].rc.switch_right))
+    if (rc_data[TEMP].rc.dial < -300)
     {
         robot_state = ROBOT_READY;
         shoot_cmd_send.shoot_mode = SHOOT_ON;
@@ -216,6 +224,7 @@ void RobotCMDTask()
     // 根据gimbal的反馈值计算云台和底盘正方向的夹角,不需要传参,通过static私有变量完成
     // CalcOffsetAngle();
     RemoteControlSet();
+    vision_task();
     EmergencyHandler(); // 处理模块离线和遥控器急停等紧急情况
 
     // 设置视觉发送数据,还需增加加速度和角速度数据

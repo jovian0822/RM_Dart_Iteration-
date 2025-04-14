@@ -57,12 +57,15 @@ static void DMMotorDecode(CANInstance *motor_can)
 
 static void DMMotorLostCallback(void *motor_ptr)
 {
+
 }
+
 void DMMotorCaliEncoder(DMMotorInstance *motor)
 {
     DMMotorSetMode(DM_CMD_ZERO_POSITION, motor);
     DWT_Delay(0.1);
 }
+
 DMMotorInstance *DMMotorInit(Motor_Init_Config_s *config)
 {
     DMMotorInstance *motor = (DMMotorInstance *)malloc(sizeof(DMMotorInstance));

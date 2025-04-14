@@ -42,6 +42,7 @@ void RobotInit()
 
     // 初始化完成,开启中断
     __enable_irq();
+    
 }
 
 void RobotTask()
@@ -50,7 +51,10 @@ void RobotTask()
     RobotCMDTask();
     GimbalTask();
     ShootTask();
-    // __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,500);
+    // __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,1500);
+    // __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,1500);
+    // __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_3,1500);
+    // __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_4,1500);
 #endif
 
 #if defined(ONE_BOARD) || defined(CHASSIS_BOARD)

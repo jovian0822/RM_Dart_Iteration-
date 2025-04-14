@@ -16,6 +16,10 @@
     },
     "cortex-debug.variableUseNaturalFormat": false,
     "cSpell.words": [
-        "loaction"
+        "loaction",
+        "MOTORTASK",
+        "ROBOTTASK",
+        "seasky",
+        "UITASK"
     ]
 }
