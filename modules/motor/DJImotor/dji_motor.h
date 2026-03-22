@@ -75,8 +75,7 @@ typedef struct
  *        并减小DJIMotorControl()任务的运行频率.
  *
  * @attention M3508和M2006的反馈报文都是0x200+id,而GM6020的反馈是0x204+id,请注意前两者和后者的id不要冲突.
- *            如果产生冲突,在初始化电机的时候会进入IDcrash_Handler(),可以通过debug来判断是否出现冲突.
- *
+ *            如果产生冲突  
  * @param config 电机初始化结构体,包含了电机控制设置,电机PID参数设置,电机类型以及电机挂载的CAN设置
  *
  * @return DJIMotorInstance*

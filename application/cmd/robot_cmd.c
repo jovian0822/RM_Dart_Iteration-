@@ -17,6 +17,16 @@
 #define YAW_ALIGN_ANGLE (YAW_CHASSIS_ALIGN_ECD * ECD_ANGLE_COEF_DJI) // 对齐时的角度,0-360
 #define PTICH_HORIZON_ANGLE (PITCH_HORIZON_ECD * ECD_ANGLE_COEF_DJI) // pitch水平时电机的角度,0-360
 
+// #define SERVO_ANGLE_CALC(x) ((int)((2000.0f * (x)) / 300.0f)) // 角度转换为编码器值的系数
+// #define SERVO_BACK_ANGLE 65.0f
+// #define SERVO_LOAD_ANGLE -50.0f  
+// #define SERVO_SHOOT_ANGLE -110.0f
+// #define SERVO_RESET_CRR 1500  //舵机中值即所谓的0度位置
+//延时部分
+#define Load_Time_1 0.5f
+#define Load_Time_2 0.5f
+
+#define Back_Time_1 0.5f
 /* cmd应用包含的模块实例指针和交互信息存储*/
 #ifdef GIMBAL_BOARD // 对双板的兼容,条件编译
 #include "can_comm.h"
@@ -24,7 +34,7 @@ static CANCommInstance *cmd_can_comm; // 双板通信
 #endif
 #ifdef ONE_BOARD
 static Publisher_t *chassis_cmd_pub;   // 底盘控制消息发布者
-static Subscriber_t *chassis_feed_sub; // 底盘反馈信息订阅者
+static Subscriber_t   *chassis_feed_sub; // 底盘反馈信息订阅者
 #endif                                 // ONE_BOARD
 
 static RC_ctrl_t *rc_data;              // 遥控器数据,初始化时返回
@@ -42,7 +52,7 @@ static Shoot_Ctrl_Cmd_s shoot_cmd_send;      // 传递给发射的控制信息
 static Shoot_Upload_Data_s shoot_fetch_data; // 从发射获取的反馈信息
 
 static Robot_Status_e robot_state; // 整体工作状态
-
+uint32_t Last_Click_time=0;
 void RobotCMDInit()
 {
     rc_data = RemoteControlInit(&huart3);   // 修改为对应串口,注意如果是自研板dbus协议串口需选用添加了反相器的那个
@@ -55,7 +65,7 @@ void RobotCMDInit()
     HAL_TIM_PWM_Start(&htim8, TIM_CHANNEL_1);
     HAL_TIM_PWM_Start(&htim8, TIM_CHANNEL_2);
     HAL_TIM_PWM_Start(&htim8, TIM_CHANNEL_3);
-
+    
     gimbal_cmd_pub = PubRegister("gimbal_cmd", sizeof(Gimbal_Ctrl_Cmd_s));
     gimbal_feed_sub = SubRegister("gimbal_feed", sizeof(Gimbal_Upload_Data_s));
     shoot_cmd_pub = PubRegister("shoot_cmd", sizeof(Shoot_Ctrl_Cmd_s));
@@ -81,8 +91,10 @@ void RobotCMDInit()
     gimbal_cmd_send.gimbal_mode = GIMBAL_FREE_MODE;
     shoot_cmd_send.reset_state = no_reset;
     shoot_cmd_send.Launch_mode = Launch_OFF;
-
+    shoot_cmd_send.Dart_Num=0;
+    shoot_cmd_send.shoot_mode=SHOOT_OFF;
     robot_state = ROBOT_READY;
+    Last_Click_time=HAL_GetTick();
 }
 
 static void vision_task(){
@@ -94,38 +106,47 @@ static void vision_task(){
 
 static void RemoteControlSet()
 {
-    if (switch_is_mid(rc_data[TEMP].rc.switch_right)) 
-    {
-        shoot_cmd_send.reset_state = no_reset;
-        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_4,1500);
-        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_3,1500);
-    }
-
-    else if (switch_is_down(rc_data[TEMP].rc.switch_right)) 
-    {
-        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_4,1000);
-    }
-
-    else if (switch_is_up(rc_data[TEMP].rc.switch_right)) 
-    {
-        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_3,1000);
-    }    
-
-    if (switch_is_mid(rc_data[TEMP].rc.switch_left)) 
-    {
-        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,2400);
-        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_3,2400);
-        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,600);
-        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_2,600);
-    }
     
-    if (switch_is_down(rc_data[TEMP].rc.switch_left)/* || vision_recv_data->target_state == NO_TARGET*/)
-    {
-        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,930);
-        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_3,930);
-        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,2100);
-        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_2,2100);
-    }
+    // if (switch_is_mid(rc_data[TEMP].rc.switch_right)) //按下右中
+    // {
+    //     shoot_cmd_send.reset_state = no_reset;
+    //     __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_4,1500);
+    //     __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_3,1500);
+    // }
+
+    // else if (switch_is_down(rc_data[TEMP].rc.switch_right)) //按下右下
+    // {
+    //     __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_4,1000);
+    // }
+
+    // else if (switch_is_up(rc_data[TEMP].rc.switch_right)) //按下右上
+    // {
+    //     __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_3,1000);
+    // }    
+    // //转填部分(0~300度电机 CRR值为1500为中间值 0度 CRR值为500对应-150度 CRR值为2500对应150度)
+    // if (switch_is_up(rc_data[TEMP].rc.switch_left)) //按下左上
+    // {
+    //     __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+    //     //__HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_3,SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)-SERVO_RESET_CRR);
+    //       __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,-SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+    //     // __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_2,-SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);
+    // }
+    
+    // if (switch_is_mid(rc_data[TEMP].rc.switch_left)) //按下左中
+    // {
+    //     __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);
+    //     //__HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_3,SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)-SERVO_RESET_CRR);
+    //     __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,-SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);
+    //     // __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_2,-SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+    // }
+    
+    // if (switch_is_down(rc_data[TEMP].rc.switch_left))//按下左下
+    // {
+    //     __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,SERVO_ANGLE_CALC(SERVO_SHOOT_ANGLE)+SERVO_RESET_CRR);
+    //     //__HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_3,SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)-SERVO_RESET_CRR);
+    //     __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,-SERVO_ANGLE_CALC(SERVO_SHOOT_ANGLE)+SERVO_RESET_CRR);
+    //     // __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_2,-SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+    // }
 
     if (rc_data[TEMP].rc.dial < -100)
     {
@@ -136,21 +157,22 @@ static void RemoteControlSet()
 
     }
 
-    if(rc_data[TEMP].rc.rocker_l1>500)
-    {
-        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,700);
-    }
+    //发射||锁定(扳机部分)
+    // if(rc_data[TEMP].rc.rocker_l1>500)//左摇杆竖直往上移动
+    // {
+    //     __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,700);
+    // }
     
-    if(rc_data[TEMP].rc.rocker_l1<-500)
-    {
-        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,1500);
-    }
-    if(rc_data[TEMP].rc.rocker_l_>500)
+    // if(rc_data[TEMP].rc.rocker_l1<-500)//左摇杆竖直往下移动
+    // {
+    //     __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,1500);
+    // }
+    if(rc_data[TEMP].rc.rocker_l_>500)//左摇杆水平往右移动
     {
         gimbal_cmd_send.yaw +=1;
     }
 
-    if(rc_data[TEMP].rc.rocker_l_<-500)
+    if(rc_data[TEMP].rc.rocker_l_<-500)//左摇杆水平往左移动
     {
         gimbal_cmd_send.yaw -=1;
     }
@@ -159,35 +181,74 @@ static void RemoteControlSet()
     {
         gimbal_cmd_send.yaw +=0;
     }
-    if(rc_data[TEMP].rc.rocker_r1 > 500)
-    {
-        shoot_cmd_send.Launch_mode = Launch_ON;
-        shoot_cmd_send.dart_speed = Base;
-    }
-    if(rc_data[TEMP].rc.rocker_r1<500 && rc_data[TEMP].rc.rocker_r1>-500)
-    {
-        shoot_cmd_send.Launch_mode = Launch_OFF;
-    }
-    if(rc_data[TEMP].rc.rocker_r1 < -500)
-    {
-        shoot_cmd_send.Launch_mode = Launch_ON;
-        shoot_cmd_send.dart_speed = Outpost;
-    }
-    if(rc_data[TEMP].rc.rocker_r_ > 500)
+    // if(rc_data[TEMP].rc.rocker_r1 > 500)//右摇杆竖直往上移动
+    // {
+    //     shoot_cmd_send.Launch_mode = Launch_ON;
+    //     shoot_cmd_send.dart_speed = Base;
+    // }
+    // if(rc_data[TEMP].rc.rocker_r1<500 && rc_data[TEMP].rc.rocker_r1>-500)//右摇杆竖直回中
+    // {
+    //     shoot_cmd_send.Launch_mode = Launch_OFF;//停止发射
+    // }
+    // if(rc_data[TEMP].rc.rocker_r1 < -500)//右摇杆竖直往下移动
+    // {
+    //     shoot_cmd_send.Launch_mode = Launch_ON;
+    //     shoot_cmd_send.dart_speed = Outpost;
+    // }
+
+    if(rc_data[TEMP].rc.rocker_r_ > 500)//右摇杆水平往右移动(扳机向下移动)
     {
         shoot_cmd_send.speed_adjust = speed_adjust_on;
         shoot_cmd_send.dart_speed = Base;
     }
-    if(rc_data[TEMP].rc.rocker_r_ < -500)
+    if(rc_data[TEMP].rc.rocker_r_ < -500)// 右摇杆水平往左移动(扳机向上移动)
     {
         shoot_cmd_send.speed_adjust = speed_adjust_on;
         shoot_cmd_send.dart_speed = Outpost;
     }
 
-    if(rc_data[TEMP].rc.rocker_r_ < 500 && rc_data[TEMP].rc.rocker_r_ > -500)
+    if(rc_data[TEMP].rc.rocker_r_ < 500 && rc_data[TEMP].rc.rocker_r_ > -500)//右摇杆水平回中
     {
         shoot_cmd_send.speed_adjust = speed_adjust_off;
     }
+
+
+    
+    if(switch_is_up(rc_data[TEMP].rc.switch_left)&&switch_is_up(rc_data[TEMP].rc.switch_right)&&HAL_GetTick()-Last_Click_time>2000)//测试装填,模拟鼠标点击的发射键,避免连点或者误判的可能
+    {   
+        Last_Click_time=HAL_GetTick();//刷新计时
+        shoot_cmd_send.Dart_Num++;
+        switch (shoot_cmd_send.Dart_Num)
+        {
+        case 1:
+            __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,700);//扳机回扣
+            break;
+        case 2:
+            __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,700);//扳机回扣
+            break;
+        case 3:
+            __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,700);//扳机回扣
+            __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_3,1500);//最上面的舵机(控制镖的滑落)对装填结构进行补弹
+            DWT_Delay(Load_Time_1);//间隔保证下面一发镖滑落，第二发镖锁住
+            __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_3,1000);
+            break;
+        case 4:
+            __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,700);//扳机回扣
+            __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_3,1500);//最上面的舵机(控制镖的滑落)对装填结构进行补弹
+            DWT_Delay(Load_Time_1);//间隔保证下面一发镖滑落，第二发镖锁住
+            __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_3,1000);
+            break;
+        default:
+            break;
+        }
+    }
+    // if(switch_is_up(rc_data[TEMP].rc.switch_left) && switch_is_up(rc_data[TEMP].rc.switch_right))//扳机下扣发射 装填回装
+    // {   
+    //     __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,700);
+    //     DWT_Delay(Back_Time_1);//延时确保飞镖完全发射出去，再升回四连杆
+        
+    // }
+
 }
 
 static void EmergencyHandler()
@@ -202,7 +263,7 @@ static void EmergencyHandler()
         shoot_cmd_send.load_mode = LOAD_STOP;
         LOGERROR("[CMD] emergency stop!");
     }
-    if (rc_data[TEMP].rc.dial < -300)
+    if (rc_data[TEMP].rc.dial < -300)//解锁
     {
         robot_state = ROBOT_READY;
         shoot_cmd_send.shoot_mode = SHOOT_ON;

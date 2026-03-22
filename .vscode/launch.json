@@ -4,7 +4,7 @@
     "configurations": [
         // 使用dap-link(如无线调试器时的参考配置)
         {
-            "name": "DAPlink",
+               "name": "DAPlink",
             "cwd": "${workspaceRoot}",
             "executable": "${workspaceRoot}\\build\\basic_framework.elf", // 要下载到调试器的文件,花括号中的是vscode两个预定义的参数
             "request": "launch",

@@ -14,7 +14,7 @@
         "dji_motor.h": "c",
         "bsp_log.h": "c"
     },
-    "cortex-debug.variableUseNaturalFormat": false,
+    "cortex-debug.variableUseNaturalFormat": true,
     "cSpell.words": [
         "loaction",
         "MOTORTASK",

@@ -120,6 +120,7 @@ typedef enum
 } lid_mode_e;
 
 
+
 typedef enum
 {
     speed_adjust_off= 0, 
@@ -184,6 +185,7 @@ typedef struct
     float shoot_rate; 
     RESET_e reset_state;
     Speed_adjust_e speed_adjust;
+    uint8_t Dart_Num;//当前飞镖发射数量
 } Shoot_Ctrl_Cmd_s;
 
 /* ----------------gimbal/shoot/chassis发布的反馈数据----------------*/

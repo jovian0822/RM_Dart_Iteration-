@@ -5,7 +5,12 @@
 #include "message_center.h"
 #include "bsp_dwt.h"
 #include "general_def.h"
-
+#include "tim.h"
+#define SERVO_ANGLE_CALC(x) ((int)((2000.0f * (x)) / 300.0f)) // 角度转换为编码器值的系数
+#define SERVO_BACK_ANGLE 65.0f
+#define SERVO_LOAD_ANGLE -50.0f  
+#define SERVO_SHOOT_ANGLE -110.0f
+#define SERVO_RESET_CRR 1500  //舵机中值即所谓的0度位置
 static DJIMotorInstance *Timing_belt_l, *Timing_belt_r, *stroke;
 
 static Publisher_t *shoot_pub;
@@ -15,9 +20,19 @@ static Shoot_Upload_Data_s shoot_feedback_data;
 
 static float hibernate_time = 0, dead_time = 0;
 
+static double belts_Bottom =0;//同步带在最低端的位置
 static double belts_location =0;
-static int a = 0;
+static double stroke_location = 0;
 
+static int belts_step = 50;
+static int stroke_step = 30;
+
+#define Belt_time_Load 5.0f//同步带运动至最底端的时间
+#define Belt_time_Back 5.0f
+#define Rod_time_Load 0.5f//四连杆装填时间
+#define Rod_time_Back 0.5f//发射镖体到回收四连杆的时间
+
+uint8_t shoot_flag[4]={0};//记录镖的发射
 void ShootInit()
 {
     //同步带
@@ -31,7 +46,7 @@ void ShootInit()
                 .Ki = 0,
                 .Kd = 0,
                 .Improve = PID_Integral_Limit | PID_ErrorHandle,
-                .MaxOut = 10000,
+                .MaxOut = 10000,//可以考虑给小
             },
             .speed_PID = {
                 .Kp = 5, // 20
@@ -74,25 +89,25 @@ void ShootInit()
         },
         .controller_param_init_config = {
             .angle_PID = {
-                .Kp = 30, // 10
-                .Ki = 10,
+                .Kp = 150, // 10
+                .Ki = 5,
                 .Kd = 0,
-                .MaxOut = 10000,
+                .MaxOut = 20000,
             },
             .speed_PID = {
-                .Kp = 5, // 10
+                .Kp = 10, // 10
                 .Ki = 25, // 1
                 .Kd = 0,
                 .Improve = PID_Integral_Limit| PID_ErrorHandle,
                 .IntegralLimit = 10000,
-                .MaxOut = 10000,
+                .MaxOut = 20000,
             },
             .current_PID = {
                 .Kp = 0.7, // 0.7
                 .Ki = 0.1, // 0.1
                 .Kd = 0,
                 .Improve = PID_Integral_Limit,
-                .IntegralLimit = 5000,  
+                .IntegralLimit = 5000,  //
                 .MaxOut = 5000,
             },
         },
@@ -115,7 +130,7 @@ void ShootInit()
 void ShootTask()
 {
     SubGetMessage(shoot_sub, &shoot_cmd_recv);
-
+    //shoot_mode相当于总开关（急停作用）lanuch_mode相当于发射的细分控制
     if (shoot_cmd_recv.shoot_mode == SHOOT_OFF)
     {
         DJIMotorStop(Timing_belt_l);
@@ -130,34 +145,19 @@ void ShootTask()
         DJIMotorEnable(stroke);
     }
 
-    // if(shoot_cmd_recv.reset_state == reset)
-    // {
-    //     if(Timing_belt_l->motor_controller.angle_PID.ERRORHandler.ERRORType != PID_MOTOR_BLOCKED_ERROR && Timing_belt_r->motor_controller.angle_PID.ERRORHandler.ERRORType != PID_MOTOR_BLOCKED_ERROR){
-        
-    //         belts_location -= 5;
-    //         DJIMotorSetRef(Timing_belt_l, belts_location);
-    //         DJIMotorSetRef(Timing_belt_r, belts_location);
-    //     }
-    //     else if(Timing_belt_l->motor_controller.angle_PID.ERRORHandler.ERRORType == PID_MOTOR_BLOCKED_ERROR && Timing_belt_r->motor_controller.angle_PID.ERRORHandler.ERRORType == PID_MOTOR_BLOCKED_ERROR){
-    //         DJIMotorStop(Timing_belt_l);
-    //         DJIMotorStop(Timing_belt_r);
-    //         Timing_belt_l->motor_controller.angle_PID.ERRORHandler.ERRORType == PID_ERROR_NONE;
-    //     }
-    // }
-
-    if (shoot_cmd_recv.Launch_mode == Launch_ON)
+    if (shoot_cmd_recv.Launch_mode == Launch_ON)//只有当遥控器右摇杆顶到最上侧或最下侧时同步带才动
     {
         switch (shoot_cmd_recv.dart_speed)
         {
         case Outpost:
+            belts_location += belts_step;
             DJIMotorOuterLoop(Timing_belt_l, ANGLE_LOOP);
             DJIMotorOuterLoop(Timing_belt_r, ANGLE_LOOP);
-            belts_location -= 50;
             DJIMotorSetRef(Timing_belt_l, belts_location);
             DJIMotorSetRef(Timing_belt_r, belts_location);
             break;
         case Base:
-            belts_location += 50;
+            belts_location -= belts_step;
             DJIMotorOuterLoop(Timing_belt_l, ANGLE_LOOP);
             DJIMotorOuterLoop(Timing_belt_r, ANGLE_LOOP);
             DJIMotorSetRef(Timing_belt_l, belts_location);
@@ -172,37 +172,139 @@ void ShootTask()
         }
     }
     else 
-    {   
+    {   //同步带不动
         DJIMotorOuterLoop(Timing_belt_l, ANGLE_LOOP);
         DJIMotorOuterLoop(Timing_belt_r, ANGLE_LOOP);
         DJIMotorSetRef(Timing_belt_l, belts_location);
         DJIMotorSetRef(Timing_belt_r, belts_location);
     }
-    if(shoot_cmd_recv.speed_adjust == speed_adjust_on && shoot_cmd_recv.dart_speed == Base)
-    {
-        DJIMotorSetRef(stroke, a);
-        a+=50;
+
+    //调试部分，控制扳机的位置
+    if(shoot_cmd_recv.speed_adjust == speed_adjust_on && shoot_cmd_recv.dart_speed == Base){//只有当遥控器右摇杆顶到最左侧或最右侧时冲程才动
+        DJIMotorSetRef(stroke, stroke_location);
+        stroke_location+=stroke_step;
     }   
-        if(shoot_cmd_recv.speed_adjust == speed_adjust_on && shoot_cmd_recv.dart_speed == Outpost)
+    if(shoot_cmd_recv.speed_adjust == speed_adjust_on && shoot_cmd_recv.dart_speed == Outpost)
     {
-        DJIMotorSetRef(stroke, a);
-        a-=50;
+        DJIMotorSetRef(stroke, stroke_location);
+        stroke_location-=stroke_step;
     }
 
-    else if(shoot_cmd_recv.speed_adjust == speed_adjust_off)
+    else if(shoot_cmd_recv.speed_adjust == speed_adjust_off)//冲程不动
     {
-        DJIMotorSetRef(stroke, a);
-        a+=0;
+        DJIMotorSetRef(stroke, stroke_location);
+        stroke_location+=0;
     }
 
-    if (shoot_cmd_recv.lid_mode == LID_CLOSE)
+    
+    switch (shoot_cmd_recv.Dart_Num)
     {
-
-    }
-    else if (shoot_cmd_recv.lid_mode == LID_OPEN)
-    {
+    case 1:
+        if(shoot_flag[0]==1){//已经执行过一次了，避免重复执行
+            break;
+        }
+        DJIMotorOuterLoop(Timing_belt_l, ANGLE_LOOP);
+        DJIMotorOuterLoop(Timing_belt_r, ANGLE_LOOP);
+        DJIMotorSetRef(Timing_belt_l, belts_Bottom);
+        DJIMotorSetRef(Timing_belt_r, belts_Bottom);//同步带到最底端
+        DWT_Delay(Belt_time_Load);
         
+        DJIMotorSetRef(Timing_belt_l, 0);
+        DJIMotorSetRef(Timing_belt_r, 0);
+        DWT_Delay(Belt_time_Back);
+
+        //扳机回扣发射,装填部分回收
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,700);
+        DWT_Delay(Rod_time_Back);//延时确保飞镖完全发射出去，再升回四连杆,避免机械干涉
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,-SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);//四连杆装填
+
+        shoot_flag[0]==1;
+        break;
+    case 2:
+        if(shoot_flag[1]==1){//已经执行过一次了，避免重复执行
+            break;
+        }
+        DJIMotorOuterLoop(Timing_belt_l, ANGLE_LOOP);
+        DJIMotorOuterLoop(Timing_belt_r, ANGLE_LOOP);
+        DJIMotorSetRef(Timing_belt_l, belts_Bottom);
+        DJIMotorSetRef(Timing_belt_r, belts_Bottom);//同步带到最底端
+        DWT_Delay(Belt_time_Load);
+        
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);
+        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,-SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);//四连杆装填
+        DWT_Delay(Rod_time_Load);
+        
+        DJIMotorSetRef(Timing_belt_l, 0);
+        DJIMotorSetRef(Timing_belt_r, 0);
+        DWT_Delay(Belt_time_Back);
+
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,700);
+        DWT_Delay(Rod_time_Back);//延时确保飞镖完全发射出去，再升回四连杆，避免机械干涉
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,-SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);//四连杆装填
+        
+        shoot_flag[1]==1;
+        break;
+    case 3:
+        if(shoot_flag[2]==1){//已经执行过一次了，避免重复执行
+            break;
+        }
+        DJIMotorOuterLoop(Timing_belt_l, ANGLE_LOOP);
+        DJIMotorOuterLoop(Timing_belt_r, ANGLE_LOOP);
+        DJIMotorSetRef(Timing_belt_l, belts_Bottom);
+        DJIMotorSetRef(Timing_belt_r, belts_Bottom);//同步带到最底端
+        DWT_Delay(Belt_time_Load);
+        
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);
+        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,-SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);//四连杆装填
+        DWT_Delay(Rod_time_Load);
+        
+        DJIMotorSetRef(Timing_belt_l, 0);
+        DJIMotorSetRef(Timing_belt_r, 0);
+        DWT_Delay(Belt_time_Back);
+
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,700);
+        DWT_Delay(Rod_time_Back);//延时确保飞镖完全发射出去，再升回四连杆
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,-SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);//四连杆装填
+        
+        shoot_flag[3]==1;
+        break;
+    case 4:
+        if(shoot_flag[3]==1){//已经执行过一次了，避免重复执行
+            break;
+        }
+        DJIMotorOuterLoop(Timing_belt_l, ANGLE_LOOP);
+        DJIMotorOuterLoop(Timing_belt_r, ANGLE_LOOP);
+        DJIMotorSetRef(Timing_belt_l, belts_Bottom);
+        DJIMotorSetRef(Timing_belt_r, belts_Bottom);//同步带到最底端
+        DWT_Delay(Belt_time_Load);
+        
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);
+        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,-SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);//四连杆装填
+        DWT_Delay(Rod_time_Load);
+        
+        DJIMotorSetRef(Timing_belt_l, 0);
+        DJIMotorSetRef(Timing_belt_r, 0);
+        DWT_Delay(Belt_time_Back);
+
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,700);
+        DWT_Delay(Rod_time_Back);//延时确保飞镖完全发射出去，再升回四连杆
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,-SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);//四连杆装填
+
+        DJIMotorStop(Timing_belt_l);
+        DJIMotorStop(Timing_belt_r);
+        DJIMotorStop(stroke);
+        
+        shoot_flag[3]==1;
+        break;        
+    
+    default:
+        break;
     }
+    
 
     PubPushMessage(shoot_pub, (void *)&shoot_feedback_data);
 }
