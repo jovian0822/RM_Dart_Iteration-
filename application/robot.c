@@ -19,6 +19,8 @@
 #endif
 
 
+#include "super_cap.h"
+
 void RobotInit()
 {  
     // 关闭中断,防止在初始化过程中发生中断
@@ -27,7 +29,6 @@ void RobotInit()
     __disable_irq();
     
     BSPInit();
-
 #if defined(ONE_BOARD) || defined(GIMBAL_BOARD)
     RobotCMDInit();
     GimbalInit();
@@ -51,6 +52,7 @@ void RobotTask()
     RobotCMDTask();
     GimbalTask();
     ShootTask();
+    
     // __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,1500);
     // __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,1500);
     // __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_3,1500);

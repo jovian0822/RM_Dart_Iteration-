@@ -6,11 +6,12 @@
 #include "bsp_dwt.h"
 #include "general_def.h"
 #include "tim.h"
+#include "cmsis_os.h"
 #define SERVO_ANGLE_CALC(x) ((int)((2000.0f * (x)) / 300.0f)) // 角度转换为编码器值的系数
-#define SERVO_BACK_ANGLE 65.0f
-#define SERVO_LOAD_ANGLE -50.0f  
-#define SERVO_SHOOT_ANGLE -110.0f
-#define SERVO_RESET_CRR 1500  //舵机中值即所谓的0度位置
+#define SERVO_BACK_ANGLE -30.0f
+#define SERVO_LOAD_ANGLE 150.0f  
+#define SERVO_RESET_CRR 1500  
+
 static DJIMotorInstance *Timing_belt_l, *Timing_belt_r, *stroke;
 
 static Publisher_t *shoot_pub;
@@ -20,20 +21,23 @@ static Shoot_Upload_Data_s shoot_feedback_data;
 
 static float hibernate_time = 0, dead_time = 0;
 
-static double belts_Bottom =0;//同步带在最低端的位置
-static double belts_location =0;
-static double stroke_location = 0;
+static float belts_Bottom =-30000.f;//同步带在最低端的位置!!!!!!!!这个值可能需要改，ozone看是-30000
+static float belts_Half =-19000.f;
+static float belts_location =0.f;//同步带在最顶端的位置!!!!!!!!!这个值可能需要改
+static float stroke_location = 0.f;
 
 static int belts_step = 50;
 static int stroke_step = 30;
 
-#define Belt_time_Load 5.0f//同步带运动至最底端的时间
-#define Belt_time_Back 5.0f
-#define Rod_time_Load 0.5f//四连杆装填时间
-#define Rod_time_Back 0.5f//发射镖体到回收四连杆的时间
-
+#define Belt_time_Load 10000.0f//同步带运动至最底端的时间
+#define Belt_time_Back 10000.0f
+#define Belt_time_Half 6000.0f//同步带运动到半路位置的时间
+#define Rod_time_Load 1000.0f//四连杆装填时间
+#define Rod_time_Back 1000.0f//回收四连杆时间
+#define Launch_time 1000.0f//飞镖发射时间（应该可以改短
 uint8_t shoot_flag[4]={0};//记录镖的发射
-void ShootInit()
+void ShootInit() 
+
 {
     //同步带
     Motor_Init_Config_s Timing_belt_config = {
@@ -46,7 +50,7 @@ void ShootInit()
                 .Ki = 0,
                 .Kd = 0,
                 .Improve = PID_Integral_Limit | PID_ErrorHandle,
-                .MaxOut = 10000,//可以考虑给小
+                .MaxOut = 10000,//如果想加速可以给到12000
             },
             .speed_PID = {
                 .Kp = 5, // 20
@@ -71,14 +75,14 @@ void ShootInit()
 
             .outer_loop_type = SPEED_LOOP,
             .close_loop_type = SPEED_LOOP | ANGLE_LOOP | CURRENT_LOOP,
-            .motor_reverse_flag = MOTOR_DIRECTION_NORMAL,
+            .motor_reverse_flag = MOTOR_DIRECTION_REVERSE,
         },
         .motor_type = M3508};
     Timing_belt_config.can_init_config.tx_id = 4,
     Timing_belt_l = DJIMotorInit(&Timing_belt_config);
 
     Timing_belt_config.can_init_config.tx_id = 2;
-    Timing_belt_config.controller_setting_init_config.motor_reverse_flag = MOTOR_DIRECTION_REVERSE;
+    Timing_belt_config.controller_setting_init_config.motor_reverse_flag = MOTOR_DIRECTION_NORMAL;
     Timing_belt_r = DJIMotorInit(&Timing_belt_config);
 
     // 冲程
@@ -89,14 +93,14 @@ void ShootInit()
         },
         .controller_param_init_config = {
             .angle_PID = {
-                .Kp = 150, // 10
-                .Ki = 5,
-                .Kd = 0,
+                .Kp = 26, // 10
+                .Ki = 0.1,
+                .Kd = 0.01,
                 .MaxOut = 20000,
             },
             .speed_PID = {
-                .Kp = 10, // 10
-                .Ki = 25, // 1
+                .Kp = 3, // 10
+                .Ki = 1, // 1
                 .Kd = 0,
                 .Improve = PID_Integral_Limit| PID_ErrorHandle,
                 .IntegralLimit = 10000,
@@ -118,7 +122,7 @@ void ShootInit()
             .close_loop_type = CURRENT_LOOP | SPEED_LOOP | ANGLE_LOOP,
             .motor_reverse_flag = MOTOR_DIRECTION_NORMAL,
         },
-        .motor_type = M2006 
+        .motor_type = M3508
     };
     stroke = DJIMotorInit(&loader_config);
 
@@ -178,7 +182,9 @@ void ShootTask()
         DJIMotorSetRef(Timing_belt_l, belts_location);
         DJIMotorSetRef(Timing_belt_r, belts_location);
     }
-
+    
+    
+    
     //调试部分，控制扳机的位置
     if(shoot_cmd_recv.speed_adjust == speed_adjust_on && shoot_cmd_recv.dart_speed == Base){//只有当遥控器右摇杆顶到最左侧或最右侧时冲程才动
         DJIMotorSetRef(stroke, stroke_location);
@@ -203,23 +209,35 @@ void ShootTask()
         if(shoot_flag[0]==1){//已经执行过一次了，避免重复执行
             break;
         }
-        DJIMotorOuterLoop(Timing_belt_l, ANGLE_LOOP);
+        //第一次发射，先回收四连杆避免干涉
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_3,SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,-SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_4,-SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        
+        
+        DJIMotorEnable(Timing_belt_l);//给三个电机解锁
+        DJIMotorEnable(Timing_belt_r);
+        DJIMotorEnable(stroke);
+
+        DJIMotorOuterLoop(Timing_belt_l, ANGLE_LOOP);//闭环为角度环
         DJIMotorOuterLoop(Timing_belt_r, ANGLE_LOOP);
+
+        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,1500);//扳机回扣
+        //__HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,700);//扳机释放等待上膛
+
         DJIMotorSetRef(Timing_belt_l, belts_Bottom);
         DJIMotorSetRef(Timing_belt_r, belts_Bottom);//同步带到最底端
-        DWT_Delay(Belt_time_Load);
+        osDelay(Belt_time_Load);//等待同步带运动到位,进行装填
+
         
-        DJIMotorSetRef(Timing_belt_l, 0);
+        DJIMotorSetRef(Timing_belt_l, 0);//同步带回到初始位置
         DJIMotorSetRef(Timing_belt_r, 0);
-        DWT_Delay(Belt_time_Back);
+        osDelay(Belt_time_Back);
+        
+        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,700);//扳机释放发射飞镖
 
-        //扳机回扣发射,装填部分回收
-        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,700);
-        DWT_Delay(Rod_time_Back);//延时确保飞镖完全发射出去，再升回四连杆,避免机械干涉
-        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
-        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,-SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);//四连杆装填
-
-        shoot_flag[0]==1;
+        shoot_flag[0]=1;//发射标志位置1,避免重复执行
         break;
     case 2:
         if(shoot_flag[1]==1){//已经执行过一次了，避免重复执行
@@ -227,24 +245,45 @@ void ShootTask()
         }
         DJIMotorOuterLoop(Timing_belt_l, ANGLE_LOOP);
         DJIMotorOuterLoop(Timing_belt_r, ANGLE_LOOP);
+        //__HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,700);//扳机释放(之前不是释放过一次了？)
         DJIMotorSetRef(Timing_belt_l, belts_Bottom);
         DJIMotorSetRef(Timing_belt_r, belts_Bottom);//同步带到最底端
-        DWT_Delay(Belt_time_Load);
+        osDelay(Belt_time_Load);//等待同步带运动到位,进行装填
         
-        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);
-        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,-SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);//四连杆装填
-        DWT_Delay(Rod_time_Load);
         
-        DJIMotorSetRef(Timing_belt_l, 0);
-        DJIMotorSetRef(Timing_belt_r, 0);
-        DWT_Delay(Belt_time_Back);
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);//四连杆装填第二发
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_3,SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,-SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_4,-SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);
+        osDelay(Rod_time_Load);//等待四连杆装填到位
+        
+        // DJIMotorSetRef(Timing_belt_l, belts_Half);。。。。。。。。是否可以一次性把镖上膛
+        // DJIMotorSetRef(Timing_belt_r, belts_Half);
+        // osDelay(Belt_time_Half);
 
-        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,700);
-        DWT_Delay(Rod_time_Back);//延时确保飞镖完全发射出去，再升回四连杆，避免机械干涉
-        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
-        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,-SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);//四连杆装填
+        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,1500);//扳机回扣
+       
+
+
+        // DJIMotorSetRef(Timing_belt_l, belts_Bottom);
+        // DJIMotorSetRef(Timing_belt_r, belts_Bottom);//同步带回到底端
+        // osDelay(Belt_time_Half);
+
+        DJIMotorSetRef(Timing_belt_l, 0);//同步带回到初始位置
+        DJIMotorSetRef(Timing_belt_r, 0);
+        osDelay(Belt_time_Back);
         
-        shoot_flag[1]==1;
+        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,700);//扳机释放发射飞镖
+        osDelay(Launch_time);
+
+
+         __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);//四连杆收回
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_3,SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,-SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_4,-SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        osDelay(Rod_time_Back);//等待四连杆归位
+
+        shoot_flag[1]=1;
         break;
     case 3:
         if(shoot_flag[2]==1){//已经执行过一次了，避免重复执行
@@ -252,24 +291,48 @@ void ShootTask()
         }
         DJIMotorOuterLoop(Timing_belt_l, ANGLE_LOOP);
         DJIMotorOuterLoop(Timing_belt_r, ANGLE_LOOP);
+        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,700);//扳机释放
         DJIMotorSetRef(Timing_belt_l, belts_Bottom);
         DJIMotorSetRef(Timing_belt_r, belts_Bottom);//同步带到最底端
-        DWT_Delay(Belt_time_Load);
+        osDelay(Belt_time_Load);//等待同步带运动到位,进行装填
+        
         
         __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);
-        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,-SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);//四连杆装填
-        DWT_Delay(Rod_time_Load);
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_3,SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,-SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_4,-SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);
+        osDelay(Rod_time_Load);//等待四连杆装填到位
         
-        DJIMotorSetRef(Timing_belt_l, 0);
-        DJIMotorSetRef(Timing_belt_r, 0);
-        DWT_Delay(Belt_time_Back);
+        // DJIMotorSetRef(Timing_belt_l, belts_Half);
+        // DJIMotorSetRef(Timing_belt_r, belts_Half);
+        // osDelay(Belt_time_Half);
 
-        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,700);
-        DWT_Delay(Rod_time_Back);//延时确保飞镖完全发射出去，再升回四连杆
-        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
-        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,-SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);//四连杆装填
+        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,1500);//扳机回扣
+        // __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        // __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_3,SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        // __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,-SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        // __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_4,-SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        // osDelay(Rod_time_Back);//等待四连杆归位
+
+
+        // DJIMotorSetRef(Timing_belt_l, belts_Bottom);
+        // DJIMotorSetRef(Timing_belt_r, belts_Bottom);//同步带回到底端
+        // osDelay(Belt_time_Half);
+
+        DJIMotorSetRef(Timing_belt_l, 0);//同步带回到初始位置
+        DJIMotorSetRef(Timing_belt_r, 0);
+        osDelay(Belt_time_Back);
         
-        shoot_flag[3]==1;
+        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,700);//扳机释放发射飞镖
+        osDelay(Launch_time);
+
+
+         __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);//可以修改这一段位置提高发射效率
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_3,SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,-SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_4,-SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        osDelay(Rod_time_Back);//等待四连杆归位
+        shoot_flag[2]=1;
         break;
     case 4:
         if(shoot_flag[3]==1){//已经执行过一次了，避免重复执行
@@ -277,28 +340,48 @@ void ShootTask()
         }
         DJIMotorOuterLoop(Timing_belt_l, ANGLE_LOOP);
         DJIMotorOuterLoop(Timing_belt_r, ANGLE_LOOP);
+        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,700);//扳机释放
         DJIMotorSetRef(Timing_belt_l, belts_Bottom);
         DJIMotorSetRef(Timing_belt_r, belts_Bottom);//同步带到最底端
-        DWT_Delay(Belt_time_Load);
+        osDelay(Belt_time_Load);//等待同步带运动到位,进行装填
+        
         
         __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);
-        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,-SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);//四连杆装填
-        DWT_Delay(Rod_time_Load);
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_3,SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,-SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_4,-SERVO_ANGLE_CALC(SERVO_LOAD_ANGLE)+SERVO_RESET_CRR);
+        osDelay(Rod_time_Load);//等待四连杆装填到位
         
-        DJIMotorSetRef(Timing_belt_l, 0);
+        // DJIMotorSetRef(Timing_belt_l, belts_Half);
+        // DJIMotorSetRef(Timing_belt_r, belts_Half);
+        // osDelay(Belt_time_Half);
+
+        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,1500);//扳机回扣
+        // __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        // __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_3,SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        // __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,-SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        // __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_4,-SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        // osDelay(Rod_time_Back);//等待四连杆归位
+
+
+        // DJIMotorSetRef(Timing_belt_l, belts_Bottom);
+        // DJIMotorSetRef(Timing_belt_r, belts_Bottom);//同步带回到底端
+        // osDelay(Belt_time_Half);
+
+        DJIMotorSetRef(Timing_belt_l, 0);//同步带回到初始位置
         DJIMotorSetRef(Timing_belt_r, 0);
-        DWT_Delay(Belt_time_Back);
-
-        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,700);
-        DWT_Delay(Rod_time_Back);//延时确保飞镖完全发射出去，再升回四连杆
-        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
-        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,-SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);//四连杆装填
-
-        DJIMotorStop(Timing_belt_l);
-        DJIMotorStop(Timing_belt_r);
-        DJIMotorStop(stroke);
+        osDelay(Belt_time_Back);
         
-        shoot_flag[3]==1;
+        __HAL_TIM_SetCompare(&htim8,TIM_CHANNEL_1,700);//扳机释放发射飞镖
+        osDelay(Launch_time);
+
+
+         __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_1,SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);//四连杆收回
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_3,SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_2,-SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        __HAL_TIM_SetCompare(&htim1,TIM_CHANNEL_4,-SERVO_ANGLE_CALC(SERVO_BACK_ANGLE)+SERVO_RESET_CRR);
+        osDelay(Rod_time_Back);//等待四连杆归位
+        shoot_flag[3]=1;
         break;        
     
     default:
