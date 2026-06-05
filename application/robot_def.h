@@ -186,6 +186,7 @@ typedef struct
     RESET_e reset_state;
     Speed_adjust_e speed_adjust;
     uint8_t Dart_Num;//当前飞镖发射数量
+    uint8_t e_stop;  //急停标志:1=同步带/冲程锁当前位置不动(不断力)
 } Shoot_Ctrl_Cmd_s;
 
 /* ----------------gimbal/shoot/chassis发布的反馈数据----------------*/

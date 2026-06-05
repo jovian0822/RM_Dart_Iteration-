@@ -7,7 +7,6 @@
 #define VISION_RECV_SIZE 18u // 当前为固定值,36字节
 #define VISION_SEND_SIZE 36u
 
-#pragma pack(1)
 typedef enum
 {
 	NO_FIRE = 0,
